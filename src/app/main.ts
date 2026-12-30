@@ -23,8 +23,8 @@ class ConsoleView implements SessionView {
     readonly status: ConsoleStatus,
   ) {}
 
-  appendUserMessage(text: string, id?: string): void {
-    this.chat.appendUserMessage(text, id);
+  renderCandidates(rows: readonly EquipmentSummary[], choose: (id: string) => void): void {
+    this.chat.renderCandidates(rows, choose);
   }
 
   render(state: ThreadState): void {
@@ -42,6 +42,7 @@ class ConsoleView implements SessionView {
   setError(message: string | null): void {
     this.chat.setError(message);
     if (message) this.status.set(message, 'error');
+    else if (this.status.element.dataset.state === 'error') this.status.set('场景已就绪');
   }
 }
 
@@ -89,11 +90,8 @@ export async function startConsole(host: HTMLElement): Promise<void> {
       autoplay: { enabled: autoplay, delayMs: 1_200 },
     });
     scene.onSelection((ids) => {
-      session?.setSelectedEquipment(ids[0] ?? null);
+      session?.setSelectedEquipment(ids.length === 1 ? ids[0] : null);
       session?.notifyUserSceneIntent();
-    });
-    createQuickActions(chat.composerArea, (prompt) => {
-      void session?.send(prompt);
     });
     view.render(session.state);
     window.__ICE3_AGENT_CONSOLE__ = {
@@ -107,7 +105,13 @@ export async function startConsole(host: HTMLElement): Promise<void> {
     await scene.whenReady();
     stage.setReady();
     status.set('场景已就绪');
-    session.start();
+    chat.onSubmit(text => { void session.send(text); });
+    chat.stop.addEventListener('click', () => session.stop());
+    chat.input.addEventListener('input', () => session.cancelAutoplay());
+    createQuickActions(chat.composerArea, (prompt, id) => {
+      void session.send(prompt, id);
+    });
+    if (!chat.input.value.trim()) session.start();
   } catch (error) {
     const message = `场景加载失败：${
       error instanceof Error ? error.message : String(error)

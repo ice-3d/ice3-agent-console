@@ -4,7 +4,7 @@ export type { QuickAction } from '../../shared/scenarios.js';
 
 export function createQuickActions(
   container: HTMLElement,
-  onSelect: (prompt: string) => void,
+  onSelect: (prompt: string, id: string) => void,
 ): HTMLElement {
   const document = container.ownerDocument;
   const navigation = document.createElement('nav');
@@ -26,7 +26,7 @@ export function createQuickActions(
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = action.label;
-      button.addEventListener('click', () => onSelect(action.prompt));
+      button.addEventListener('click', () => onSelect(action.prompt, action.id));
       items.append(button);
     }
     section.append(label, items);

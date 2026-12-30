@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures.js';
 
 test('keeps scripts above the composer inside the conversation panel', async ({
   page,

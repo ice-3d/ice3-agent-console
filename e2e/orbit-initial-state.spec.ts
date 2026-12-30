@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures.js';
 
 async function openOverview(page: import('@playwright/test').Page) {
   await page.goto('http://127.0.0.1:8110/?demo=1&autoplay=0');

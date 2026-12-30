@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures.js';
 
 test('starts a moving guided tour when opened without overrides', async ({
   page,

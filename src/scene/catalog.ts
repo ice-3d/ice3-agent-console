@@ -1,3 +1,4 @@
+import { normalizeEquipmentText } from '../../shared/equipment-query.js';
 import type { EquipmentSummary } from '../../shared/scene.js';
 import type { EquipmentRecord } from './types.js';
 
@@ -34,8 +35,7 @@ export function createEquipmentCatalog(
           ? record.metadata.connections.length
           : 0,
         searchText: [tag, record.name, stage, area]
-          .join(' ')
-          .toLocaleLowerCase(),
+          .map(normalizeEquipmentText).join(' '),
       });
     }),
   );
@@ -43,7 +43,7 @@ export function createEquipmentCatalog(
   return {
     entries,
     find(query: EquipmentQuery): readonly EquipmentCatalogEntry[] {
-      const textQuery = query.query?.trim().toLocaleLowerCase();
+      const textQuery = normalizeEquipmentText(query.query ?? '');
       return entries
         .filter((entry) => (
           (!query.tag || entry.tag === query.tag)
@@ -52,8 +52,8 @@ export function createEquipmentCatalog(
           && (!textQuery || entry.searchText.includes(textQuery))
         ))
         .sort((left, right) => {
-          const leftExact = left.tag?.toLocaleLowerCase() === textQuery ? 0 : 1;
-          const rightExact = right.tag?.toLocaleLowerCase() === textQuery ? 0 : 1;
+          const leftExact = left.tag?.toUpperCase() === textQuery ? 0 : 1;
+          const rightExact = right.tag?.toUpperCase() === textQuery ? 0 : 1;
           return leftExact - rightExact
             || left.selectionId.localeCompare(right.selectionId, 'en');
         });

@@ -239,6 +239,49 @@ button {
   font-size: 12px;
 }
 
+.equipment-options {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.equipment-options > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.equipment-options strong {
+  width: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.equipment-options button,
+.conversation-error button {
+  min-height: 36px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: rgb(113 216 196 / 9%);
+  color: var(--accent);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.equipment-options button:is(:hover, :focus-visible),
+.conversation-error button:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}
+
+.conversation-error {
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+
+.conversation-error button {
+  margin-left: 8px;
+}
+
 .conversation-composer {
   display: grid;
   gap: 10px;
@@ -438,10 +481,83 @@ button {
     max-height: 58vh;
   }
 
+  .conversation-header {
+    padding: 10px 12px 6px;
+    align-items: center;
+  }
+
+  .conversation-header h1 {
+    margin: 0;
+    font-size: 17px;
+  }
+
+  .conversation-context {
+    padding: 0 12px 8px;
+  }
+
+  .conversation-scroll {
+    padding: 0 12px 6px;
+  }
+
+  .conversation-composer {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .quick-actions {
+    gap: 4px;
+    max-height: 16vh;
+    overflow-y: auto;
+  }
+
+  .quick-action-group {
+    display: block;
+  }
+
+  .quick-action-group__label,
+  .conversation-header .eyebrow,
+  .equipment-card .eyebrow {
+    display: none;
+  }
+
+  .quick-action-group__items {
+    gap: 4px;
+  }
+
+  .quick-actions button,
+  .equipment-options button {
+    font-size: 12px;
+    padding: 5px 7px;
+  }
+
   .equipment-card {
-    top: 78px;
-    bottom: auto;
-    left: 12px;
+    bottom: calc(58vh + 16px);
+    left: 10px;
+    width: calc(100% - 20px);
+    padding: 7px 10px;
+  }
+
+  .equipment-card h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+  }
+
+  .equipment-card dl {
+    grid-template-columns: auto auto auto auto;
+    gap: 5px;
+    overflow-wrap: anywhere;
+  }
+
+  .equipment-card dd {
+    font-size: 12px;
+    margin-top: 1px;
+  }
+
+  .scene-status {
+    left: auto;
+    right: 12px;
+    top: 16px;
+    transform: none;
   }
 
   .brand-lockup {

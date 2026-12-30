@@ -26,14 +26,24 @@ export interface EquipmentRecord {
 
 export interface ScenePort {
   records(): readonly EquipmentRecord[];
+  previewSelection?(ids: readonly string[]): () => void;
   setSelection(ids: readonly string[]): void;
-  focus(bounds: ICEGeometryBoundsLike): Promise<void>;
-  setView(view: CameraView): Promise<void>;
+  highlight?(ids: readonly string[], durationMs?: number): void;
+  focus(
+    bounds: ICEGeometryBoundsLike,
+    signal?: AbortSignal,
+    obstacles?: readonly ICEGeometryBoundsLike[],
+  ): Promise<void>;
+  setView(view: CameraView, signal?: AbortSignal): Promise<void>;
   snapshot(): SceneSnapshot;
 }
 
 export interface SceneController extends ScenePort {
-  execute(command: SceneCommand): Promise<SceneCommandResult>;
+  execute(
+    command: SceneCommand,
+    signal?: AbortSignal,
+    framing?: 'direct' | 'tour',
+  ): Promise<SceneCommandResult>;
   onSelection(listener: (ids: readonly string[]) => void): () => void;
   onUserCameraIntent(listener: () => void): () => void;
   whenReady(): Promise<void>;

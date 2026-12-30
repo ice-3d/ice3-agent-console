@@ -251,3 +251,17 @@ test('excludes a bottom conversation panel on a narrow screen', () => {
 
   expect(visible).toEqual({ x: 0, y: 0, width: 390, height: 470 });
 });
+
+test('direct focus approaches from the open side of a neighbouring building', () => {
+  const blower: ICEGeometryBoundsLike = { min: [280, 0, 65.6], max: [288, 2.63, 70.594] };
+  const building: ICEGeometryBoundsLike = { min: [283, 0, 68.25], max: [317, 8.56, 84] };
+  const viewport = { x: 0, y: 0, width: 1360, height: 810 };
+  const options = { viewport, visible: viewport, fovDegrees: 45 };
+  const original = frameEquipment(blower, options);
+  const clear = frameEquipment(blower, options, [blower, building]);
+  expect(original.position[2]).toBeGreaterThan(original.target[2]);
+  expect(clear.position[2]).toBeLessThan(clear.target[2]);
+  expect(clear.target).toEqual(original.target);
+  expect(clear.projectionOffset).toEqual(original.projectionOffset);
+  expect(frameEquipment(blower, options, [blower])).toEqual(original);
+});

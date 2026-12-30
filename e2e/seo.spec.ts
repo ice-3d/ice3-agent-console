@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures.js';
 
 test('serves production TDK and keeps GA disabled on localhost', async ({ page }) => {
   const analyticsRequests: string[] = [];

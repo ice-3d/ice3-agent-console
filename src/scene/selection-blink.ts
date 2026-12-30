@@ -31,9 +31,17 @@ export function blinkSelection(
   const handles = new Set<unknown>();
   let active = true;
   let step = 0;
+  let lastTick = performance.now();
 
   const tick = (): void => {
     if (!active) return;
+    const now = performance.now();
+    // A delayed off/on pair can hide the target for its whole tour stop.
+    if (now - lastTick >= 2 * intervalMs) {
+      options.apply(selection);
+      return;
+    }
+    lastTick = now;
     step += 1;
     options.apply(step % 2 === 0 ? selection : []);
     if (step >= rounds) return;

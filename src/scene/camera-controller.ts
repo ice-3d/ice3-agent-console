@@ -16,14 +16,20 @@ export async function moveCamera(
   signal: AbortSignal,
   onFrame?: () => void,
 ): Promise<void> {
+  if (signal.aborted) return;
   const startPosition = camera.getPosition().toArray();
   const startTarget = camera.getTarget().toArray();
-  const startedAt = performance.now();
-  if (durationMs <= 0) {
+  // Starting the tour at the existing overview only needs a single
+  // redraw for any change in projection offset.
+  const atDestination = startPosition.every((value, i) => (
+    Math.abs(value - destination.position[i]) < 1e-9
+  )) && startTarget.every((value, i) => Math.abs(value - destination.target[i]) < 1e-9);
+  if (durationMs <= 0 || atDestination) {
     camera.setPosition(destination.position).setTarget(destination.target);
     onFrame?.();
     return;
   }
+  const startedAt = performance.now();
   while (!signal.aborted) {
     const t = Math.min(1, (performance.now() - startedAt) / durationMs);
     const amount = ease(t);

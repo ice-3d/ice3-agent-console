@@ -105,3 +105,20 @@ test('keeps the selection static when reduced motion is requested', () => {
   expect(writes).toEqual([]);
   expect(timers.tasks).toEqual([]);
 });
+
+test('keeps the target visible if a whole blink cycle was missed', (context) => {
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  const timers = controlledTimers();
+  const writes: (readonly string[])[] = [];
+  blinkSelection(['equipment:a'], {
+    apply: ids => writes.push(ids),
+    schedule: timers.schedule,
+    clear: timers.clear,
+    intervalMs: 160,
+  });
+  now = 500;
+  timers.runAll();
+  expect(writes).toEqual([['equipment:a']]);
+  expect(timers.tasks).toHaveLength(1);
+});

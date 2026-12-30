@@ -12,6 +12,7 @@ import {
   join,
   relative,
   resolve,
+  sep,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -233,7 +234,7 @@ export async function checkRepository(root, options = {}) {
         errors.push(`${displayPath}: broken relative link ${link.href}`);
         continue;
       }
-      if (!target.startsWith(`${repositoryRoot}/`)) {
+      if (!target.startsWith(`${repositoryRoot}${sep}`)) {
         errors.push(`${displayPath}: link escapes repository ${link.href}`);
         continue;
       }
@@ -344,7 +345,7 @@ async function markdownFiles(root) {
   }
   await visit(root);
   return files
-    .filter((file) => !relative(root, file).startsWith('scripts/fixtures/'))
+    .filter((file) => !relative(root, file).startsWith(join('scripts', 'fixtures') + sep))
     .sort();
 }
 

@@ -5,13 +5,19 @@ import type { EquipmentRecord, ScenePort } from './types.js';
 export class SceneCommandExecutor {
   constructor(private readonly scene: ScenePort) {}
 
-  async execute(command: SceneCommand): Promise<SceneCommandResult> {
-    const catalog = createEquipmentCatalog(this.scene.records());
+  async execute(
+    command: SceneCommand,
+    signal?: AbortSignal,
+    framing?: 'direct' | 'tour',
+  ): Promise<SceneCommandResult> {
+    const cancelled = { ok: false, selectionIds: [], message: '已停止定位' };
+    if (signal?.aborted) return cancelled;
     const ids = [...new Set(command.selectionIds ?? [])];
     const selected = this.resolveSelection(ids);
 
     switch (command.type) {
       case 'find': {
+        const catalog = createEquipmentCatalog(this.scene.records());
         const matches = catalog.find({ query: command.query, area: command.area });
         return {
           ok: true,
@@ -29,7 +35,11 @@ export class SceneCommandExecutor {
       case 'select':
       case 'highlight': {
         if (selected.length !== ids.length) return this.invalidSelection(ids, selected);
-        this.scene.setSelection(ids);
+        if (command.type === 'highlight') {
+          this.scene.highlight?.(ids, command.durationMs);
+        } else {
+          this.scene.setSelection(ids);
+        }
         return {
           ok: true,
           selectionIds: ids,
@@ -39,9 +49,21 @@ export class SceneCommandExecutor {
         };
       }
       case 'focus': {
-        if (selected.length === 0) return this.invalidSelection(ids, selected);
-        this.scene.setSelection(selected.map(({ selectionId }) => selectionId));
-        await this.scene.focus(selected[0]!.bounds);
+        if (selected.length !== ids.length) return this.invalidSelection(ids, selected);
+        if (ids.length !== 1) {
+          return { ok: false, selectionIds: [], message: '请一次选择一个定位目标。' };
+        }
+        const obstacles = framing === 'direct'
+          ? this.scene.records().map(record => record.bounds)
+          : undefined;
+        const release = framing === 'tour' ? this.scene.previewSelection?.(ids) : undefined;
+        try {
+          await this.scene.focus(selected[0].bounds, signal, obstacles);
+          if (signal?.aborted) return cancelled;
+          this.scene.setSelection(ids);
+        } finally {
+          release?.();
+        }
         return {
           ok: true,
           selectionIds: selected.map(({ selectionId }) => selectionId),
@@ -49,15 +71,17 @@ export class SceneCommandExecutor {
         };
       }
       case 'camera':
-        await this.scene.setView(command.view ?? 'overview');
+        await this.scene.setView(command.view ?? 'overview', signal);
+        if (signal?.aborted) return cancelled;
         return {
           ok: true,
           selectionIds: this.scene.snapshot().selectedIds,
           message: `已切换至 ${command.view ?? 'overview'} 视角`,
         };
       case 'clear':
+        await this.scene.setView('overview', signal);
+        if (signal?.aborted) return cancelled;
         this.scene.setSelection([]);
-        await this.scene.setView('overview');
         return {
           ok: true,
           selectionIds: [],

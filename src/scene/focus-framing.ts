@@ -127,9 +127,43 @@ export function frameBounds(
   };
 }
 
+// Clip the sight line to each neighbouring box, stopping at the camera.
+function blocksView(start: Vec3, end: Vec3, box: ICEGeometryBoundsLike): boolean {
+  let near = 0;
+  let far = 1;
+  for (let axis = 0; axis < 3; axis++) {
+    const delta = end[axis] - start[axis];
+    const min = box.min[axis] - start[axis];
+    const max = box.max[axis] - start[axis];
+    if (delta === 0) {
+      if (min > 0 || max < 0) return false;
+      continue;
+    }
+    near = Math.max(near, Math.min(min / delta, max / delta));
+    far = Math.min(far, Math.max(min / delta, max / delta));
+    if (near > far) return false;
+  }
+  return true;
+}
+
 export function frameEquipment(
   bounds: ICEGeometryBoundsLike,
   options: FocusFramingOptions,
+  obstacles: readonly ICEGeometryBoundsLike[] = [],
 ): FramedCameraPose {
-  return frameBounds(bounds, options);
+  const pose = frameBounds(bounds, options);
+  const { target, position: [x, y, z] } = pose;
+  const blocked = (position: Vec3) => obstacles.some(
+    box => box !== bounds && blocksView(target, position, box),
+  );
+  if (!blocked(pose.position)) return pose;
+
+  // Keep distance, elevation and panel offset while trying the other sides.
+  const oppositeX = 2 * target[0] - x;
+  const oppositeZ = 2 * target[2] - z;
+  const alternatives: Vec3[] = [
+    [x, y, oppositeZ], [oppositeX, y, z], [oppositeX, y, oppositeZ],
+  ];
+  const position = alternatives.find(candidate => !blocked(candidate));
+  return position ? { ...pose, position } : pose;
 }

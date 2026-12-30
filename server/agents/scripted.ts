@@ -1,6 +1,8 @@
 import type { RunAgentInput } from '@ag-ui/core';
 import { demoEquipmentSelectionId } from '../../shared/demo-asset.js';
-import { matchScenario } from '../../shared/scenarios.js';
+import { resolveNavigation } from '../../shared/equipment-query.js';
+import type { EquipmentSummary } from '../../shared/scene.js';
+import { matchScenario, SCRIPTED_SCENARIOS } from '../../shared/scenarios.js';
 import type { TextStream } from './events.js';
 import { emitAgentPlan } from './events.js';
 import type { AgentRun } from './types.js';
@@ -105,6 +107,20 @@ const OPENING_TOUR: readonly TextStream[] = [
   },
 ];
 
+function catalogFrom(input: RunAgentInput): readonly EquipmentSummary[] {
+  const raw = input.context?.find(entry => entry.description === 'equipment catalog')?.value;
+  if (!raw) return [];
+  try {
+    const rows: unknown = JSON.parse(raw);
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(item => item && typeof item.selectionId === 'string'
+      && item.selectionId && typeof item.name === 'string'
+      && (item.tag === undefined || typeof item.tag === 'string'));
+  } catch {
+    return [];
+  }
+}
+
 export function scriptedPlan(input: RunAgentInput): readonly TextStream[] {
   const text = messageText(input);
   const selected = selectedEquipment(input);
@@ -121,7 +137,15 @@ export function scriptedPlan(input: RunAgentInput): readonly TextStream[] {
       tool: { name: 'clear_scene_focus', args: {} },
     }];
   }
-  if (includesAny(text, ['这个设备', '这台', '当前设备'])) {
+  const prompt = text.trim();
+  const shortcut = input.context?.find(entry => entry.description === 'scenario id')?.value;
+  const tour = SCRIPTED_SCENARIOS.find(item => item.id === shortcut || item.prompt === prompt);
+  if (tour) return tour.steps;
+
+  if (includesAny(text, ['故障', '运行状态', '异常', '报警', '是否运行', '运行吗', '现在的', '实时', '多少', '水位'])) {
+    return [{ text: '当前演示没有接入实时运行数据，无法确认设备状态。' }];
+  }
+  if (includesAny(text, ['这个设备', '这台', '当前设备', '刚才那个'])) {
     if (!selected) {
       return [{ text: '请先在三维场景中选择一台设备。' }];
     }
@@ -136,11 +160,29 @@ export function scriptedPlan(input: RunAgentInput): readonly TextStream[] {
       },
     ];
   }
-  const scenario = matchScenario(text);
-  if (scenario) {
-    return scenario.steps;
+  const catalog = catalogFrom(input);
+  const overview = includesAny(prompt, ['整个污水', '全厂', '全景', '整个厂', '污水处理厂']);
+  if (!overview && (catalog.length || /[a-z]-|定位|查找/iu.test(prompt))) {
+    const match = resolveNavigation(prompt, catalog);
+    if (match?.kind === 'message') return [{ text: match.text }];
+    if (match?.kind === 'focus') {
+      const { tag, name, selectionId } = match.equipment;
+      return [{
+        text: `正在定位 ${tag ?? ''} ${name}。`,
+        tool: { name: 'focus_equipment', args: { selectionId } },
+      }];
+    }
+    if (match?.kind === 'find') {
+      const { query, area } = match;
+      return [{
+        text: '请选择要定位的设备。',
+        tool: { name: 'find_equipment', args: { query, ...(area ? { area } : {}) } },
+      }];
+    }
   }
-  if (includesAny(text, ['全厂', '全景', '整个厂', '整个污水', '污水处理厂'])) {
+  const scenario = matchScenario(text);
+  if (scenario) return scenario.steps;
+  if (overview) {
     return [
       { text: '正在把视角切换为污水厂全景。' },
       {

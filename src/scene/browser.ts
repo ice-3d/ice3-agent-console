@@ -53,6 +53,34 @@ export async function initializeSceneEngine(
   return createEngine({ renderer: 'webgl2' }).initAsync(stage);
 }
 
+// Camera movement queues a render. A slow frame can still show the previous
+// station or the dark half of a blink when the camera first reaches its pose.
+export function waitForSelectionFrame(
+  engine: ICE3,
+  id: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const cleanup = () => {
+      engine.off('AFTER_RENDER', onFrame);
+      signal.removeEventListener('abort', cancel);
+    };
+    const onFrame = () => {
+      if (!engine.getSelection().includes(id)) return;
+      cleanup();
+      resolve();
+    };
+    const cancel = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    engine.on('AFTER_RENDER', onFrame);
+    signal.addEventListener('abort', cancel, { once: true });
+    engine.requestRender('agent-selected-frame');
+  });
+}
+
 interface EquipmentManifest {
   readonly assetId: string;
   readonly displayExposure: number;
@@ -205,19 +233,31 @@ export async function createSceneController(
   const intentListeners = new Set<() => void>();
   let disposed = false;
 
-  const animate = async (destination: FramedCameraPose): Promise<void> => {
+  const animate = async (
+    destination: FramedCameraPose,
+    signal?: AbortSignal,
+    previewId?: string,
+  ): Promise<void> => {
     motion?.abort();
     const controller = new AbortController();
     motion = controller;
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
     camera.setProjectionOffset(destination.projectionOffset);
-    await moveCamera(
-      camera,
-      destination,
-      420,
-      controller.signal,
-      () => engine.requestRender('agent-camera-motion'),
-    );
-    if (controller.signal.aborted) return;
+    try {
+      await moveCamera(
+        camera,
+        destination,
+        420,
+        controller.signal,
+        () => engine.requestRender('agent-camera-motion'),
+      );
+      if (previewId) await waitForSelectionFrame(engine, previewId, controller.signal);
+      controller.signal.throwIfAborted();
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      if (motion === controller) motion = null;
+    }
     orbit.dispose();
     orbit = new ICEOrbitController(engine, camera, orbitOptions).start();
   };
@@ -235,13 +275,10 @@ export async function createSceneController(
     };
   };
 
-  const setView = async (next: CameraView): Promise<void> => {
-    view = next;
+  const setView = async (next: CameraView, signal?: AbortSignal): Promise<void> => {
     if (next === 'overview') {
-      await animate(overview);
-      return;
-    }
-    if (next === 'top') {
+      await animate(overview, signal);
+    } else if (next === 'top') {
       const projection = frameBounds(handle.bounds, {
         ...framingForCurrentLayout(),
         fillRatio: 0.78,
@@ -254,8 +291,9 @@ export async function createSceneController(
           overviewCenter[2] + 0.01,
         ],
         projectionOffset: projection.projectionOffset,
-      });
+      }, signal);
     }
+    view = next;
   };
 
   const applyProgrammaticSelection = (ids: readonly string[]): void => {
@@ -266,41 +304,68 @@ export async function createSceneController(
       programmaticSelectionDepth -= 1;
     }
   };
+  let preview: readonly string[] | null = null;
+  const stopSelectionBlink = (restore = true): void => {
+    preview = null;
+    if (!selectionBlink) return;
+    selectionBlink.cancel(false);
+    selectionBlink = null;
+    if (restore) applyProgrammaticSelection(logicalSelection);
+  };
   const startSelectionBlink = (ids: readonly string[]): void => {
-    selectionBlink?.cancel(false);
-    logicalSelection = [...new Set(ids)];
-    selectionBlink = logicalSelection.length === 0
+    stopSelectionBlink(false);
+    applyProgrammaticSelection(ids);
+    selectionBlink = ids.length === 0
       ? null
-      : blinkSelection(logicalSelection, {
+      : blinkSelection(ids, {
           apply: applyProgrammaticSelection,
           reducedMotion: window.matchMedia?.(
             '(prefers-reduced-motion: reduce)',
           ).matches ?? false,
         });
   };
-  const stopSelectionBlink = (restore = true): void => {
-    selectionBlink?.cancel(restore);
-    selectionBlink = null;
-  };
 
   const port = {
     records: () => catalogRecords,
+    previewSelection(ids: readonly string[]): () => void {
+      startSelectionBlink(ids);
+      preview = ids;
+      return () => {
+        if (preview === ids) stopSelectionBlink();
+      };
+    },
     setSelection(ids: readonly string[]): void {
-      stopSelectionBlink(false);
       logicalSelection = [...new Set(ids)];
-      applyProgrammaticSelection(logicalSelection);
-      startSelectionBlink(logicalSelection);
+      // A tour already started this blink on approach. Keep its original timing.
+      if (preview === ids) preview = null;
+      else startSelectionBlink(logicalSelection);
     },
-    async focus(bounds: ICEGeometryBoundsLike): Promise<void> {
-      view = 'equipment';
+    highlight(ids: readonly string[], durationMs = 1200): void {
+      stopSelectionBlink(false);
+      applyProgrammaticSelection(ids);
+      const restore = () => applyProgrammaticSelection(logicalSelection);
+      const timer = setTimeout(restore, durationMs);
+      selectionBlink = {
+        cancel(reset = true) {
+          clearTimeout(timer);
+          if (reset) restore();
+        },
+      };
+    },
+    async focus(
+      bounds: ICEGeometryBoundsLike,
+      signal?: AbortSignal,
+      obstacles?: readonly ICEGeometryBoundsLike[],
+    ): Promise<void> {
       engine.requestRender('agent-focus');
-      await animate(frameEquipment(bounds, {
-        ...framingForCurrentLayout(),
-      }));
+      await animate(
+        frameEquipment(bounds, framingForCurrentLayout(), obstacles),
+        signal,
+        preview?.[0],
+      );
+      view = 'equipment';
     },
-    async setView(next: CameraView): Promise<void> {
-      await setView(next);
-    },
+    setView,
     snapshot(): SceneSnapshot {
       return {
         selectedIds: logicalSelection,
@@ -322,6 +387,7 @@ export async function createSceneController(
     readonly param?: { readonly selection?: readonly string[] };
   }): void => {
     if (programmaticSelectionDepth > 0) return;
+    stopSelectionBlink(false);
     const ids = applyUserSelection(
       event.param?.selection ?? [],
       selectableIds,
@@ -335,6 +401,7 @@ export async function createSceneController(
     readonly selection: readonly string[];
   }>('SELECTION_CHANGE', onSelection);
   engine.on('POINTER_DOWN', cancelAgentMotion);
+  options.stage.addEventListener('wheel', cancelAgentMotion, { passive: true });
   engine.on<{ readonly event?: { readonly code?: string } }>(
     'KEY_DOWN',
     (event) => {
@@ -350,10 +417,15 @@ export async function createSceneController(
     records: port.records,
     setSelection: port.setSelection,
     focus: port.focus,
+    highlight: port.highlight,
     setView: port.setView,
     snapshot: port.snapshot,
-    execute(command: SceneCommand): Promise<SceneCommandResult> {
-      return executor.execute(command);
+    execute(
+      command: SceneCommand,
+      signal?: AbortSignal,
+      framing?: 'direct' | 'tour',
+    ): Promise<SceneCommandResult> {
+      return executor.execute(command, signal, framing);
     },
     onSelection(listener) {
       selectionListeners.add(listener);
@@ -379,6 +451,7 @@ export async function createSceneController(
       disposed = true;
       stopSelectionBlink(false);
       motion?.abort();
+      options.stage.removeEventListener('wheel', cancelAgentMotion);
       orbit.dispose();
       handle.dispose();
     },

@@ -9,11 +9,12 @@ test('renders streamed assistant text and user messages', () => {
   const panel = new ChatPanel(
     dom.window.document.querySelector('main') as unknown as HTMLElement,
   );
-  panel.appendUserMessage('定位二沉池');
   const state = {
     ...initialState('thread-1'),
     status: 'running' as const,
     items: [{
+      kind: 'text' as const, id: 'u-1', role: 'user', text: '定位二沉池', done: true,
+    }, {
       kind: 'text' as const,
       id: 'assistant-1',
       role: 'assistant',
@@ -96,4 +97,28 @@ test('links to every public ICE3 project from the conversation panel', () => {
     expect(link.target).toBe('_blank');
     expect(link.rel).toBe('noopener noreferrer');
   }
+});
+
+test('keeps drafts until bound, sends Enter once, ignores composition and newlines', () => {
+  const dom = new JSDOM('<main></main>');
+  const panel = new ChatPanel(dom.window.document.querySelector('main')!);
+  panel.input.value = '定位 SC-201';
+  panel.submit.click();
+  expect(panel.input.value).toBe('定位 SC-201');
+  const messages: string[] = [];
+  panel.onSubmit(text => messages.push(text));
+  const key = (options: KeyboardEventInit) => panel.input.dispatchEvent(
+    new dom.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...options }),
+  );
+  key({ shiftKey: true });
+  key({ isComposing: true });
+  key({ repeat: true });
+  expect(messages).toEqual([]);
+  key({});
+  expect(messages).toEqual(['定位 SC-201']);
+  expect(panel.input.value).toBe('');
+  panel.input.value = '下一条';
+  panel.setBusy(true);
+  key({});
+  expect(panel.input.value).toBe('下一条');
 });

@@ -15,7 +15,7 @@ export interface ToolItem {
   readonly name: string;
   argsRaw: string;
   args?: unknown;
-  status: 'streaming' | 'args-done' | 'result';
+  status: 'streaming' | 'args-done' | 'result' | 'cancelled';
   parseError?: string;
   result?: unknown;
 }
@@ -219,8 +219,20 @@ export function reduceThread(state: ThreadState, action: Action): Reduction {
       });
       return { state: base, effects };
     case EventType.RUN_FINISHED:
+      return { state: base, effects };
+    case '@local/settled':
       return {
-        state: { ...base, status: 'idle' },
+        state: {
+          ...base,
+          runId: null,
+          status: action.error ? 'error' : 'idle',
+          error: action.error ?? null,
+          items: state.items.map(item => {
+            if (item.kind === 'text') return item.done ? item : { ...item, done: true };
+            return item.status === 'result' || item.status === 'cancelled'
+              ? item : { ...item, status: 'cancelled' };
+          }),
+        },
         effects,
       };
     case EventType.RUN_ERROR:
@@ -236,6 +248,9 @@ export function reduceThread(state: ThreadState, action: Action): Reduction {
       return {
         state: {
           ...base,
+          runId: action.runId,
+          status: 'running',
+          error: null,
           items: [
             ...state.items,
             {

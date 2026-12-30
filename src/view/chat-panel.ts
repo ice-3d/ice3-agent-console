@@ -1,13 +1,9 @@
+import type { EquipmentSummary, SceneCommandResult } from '../../shared/scene.js';
 import type {
   ThreadItem,
   ThreadState,
 } from '../protocol/reducer.js';
 import { renderMarkdown } from './markdown.js';
-
-interface LocalUserMessage {
-  readonly id: string;
-  readonly text: string;
-}
 
 const PROJECT_LINKS = [
   {
@@ -48,7 +44,9 @@ export class ChatPanel {
   readonly stateLabel: HTMLElement;
   readonly composerArea: HTMLElement;
   private readonly scroller: HTMLElement;
-  private readonly localUsers: LocalUserMessage[] = [];
+  readonly stop: HTMLButtonElement;
+  private previous: readonly ThreadItem[] = [];
+  private latestPrompt = '';
   private listener: ((text: string) => void) | null = null;
 
   constructor(host: HTMLElement) {
@@ -79,8 +77,9 @@ export class ChatPanel {
         <form class="composer" data-role="composer">
           <label class="sr-only" for="agent-command">向现场助手提问</label>
           <textarea id="agent-command" data-role="composer-input"
-            rows="1" placeholder="例如：定位二沉池 A"></textarea>
-          <button type="submit" data-role="composer-submit">发送</button>
+            rows="1" placeholder="例如：定位 SC-201"></textarea>
+          <button type="submit" data-role="composer-submit" disabled>发送</button>
+          <button type="button" data-role="composer-stop" hidden>停止</button>
         </form>
         <nav class="project-links" data-role="project-links"
           aria-label="ICE3 开源工程">
@@ -101,6 +100,7 @@ export class ChatPanel {
     this.submit = this.element.querySelector(
       '[data-role="composer-submit"]',
     )!;
+    this.stop = this.element.querySelector('[data-role="composer-stop"]')!;
     this.stateLabel = this.element.querySelector(
       '[data-role="agent-state"]',
     )!;
@@ -120,64 +120,83 @@ export class ChatPanel {
       );
       toggle.textContent = collapsed ? '‹' : '›';
     });
-    this.form.addEventListener('submit', (event) => {
+    this.input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat && !this.submit.disabled) this.form.requestSubmit();
+    });
+    this.form.addEventListener('submit', event => {
       event.preventDefault();
       const value = this.input.value.trim();
-      if (!value || this.submit.disabled) return;
-      this.appendUserMessage(value);
+      if (!value || this.submit.disabled || !this.listener) return;
+      this.listener(value);
       this.input.value = '';
-      this.listener?.(value);
+      this.input.focus();
     });
   }
 
   onSubmit(listener: (text: string) => void): void {
     this.listener = listener;
-  }
-
-  appendUserMessage(text: string, id = `local-${Date.now()}`): void {
-    this.localUsers.push({ id, text });
-    this.scroller.append(messageElement(
-      this.element.ownerDocument,
-      'user',
-      text,
-      false,
-    ));
-    this.scrollToEnd();
+    this.submit.disabled = false;
   }
 
   render(state: ThreadState): void {
-    this.scroller.replaceChildren();
-    const stateUserTexts = new Set(state.items.flatMap((item) => (
-      item.kind === 'text' && item.role === 'user' ? [item.text] : []
-    )));
-    for (const local of this.localUsers) {
-      if (!stateUserTexts.has(local.text)) {
-        this.scroller.append(messageElement(
-          this.element.ownerDocument,
-          'user',
-          local.text,
-          false,
-        ));
-      }
+    // Items are immutable across reducer calls. Only streaming or new items need DOM work.
+    if (!this.previous.length || state.items.length < this.previous.length) {
+      this.scroller.replaceChildren();
+      this.previous = [];
     }
-    for (const item of state.items) {
-      this.scroller.append(this.renderItem(item));
-    }
-    if (state.items.length === 0 && this.localUsers.length === 0) {
+    state.items.forEach((item, index) => {
+      if (item === this.previous[index]) return;
+      if (item.kind === 'text' && item.role === 'user') this.latestPrompt = item.text;
+      const element = this.renderItem(item);
+      if (index < this.previous.length) this.scroller.children[index].replaceWith(element);
+      else this.scroller.append(element);
+    });
+    this.previous = state.items;
+    if (state.items.length === 0) {
       const intro = this.element.ownerDocument.createElement('article');
       intro.className = 'message message--assistant message--intro';
-      intro.innerHTML = [
-        '<p>选择设备，或者直接问我：</p>',
-        '<p><strong>查看全厂 · 定位二沉池 · 讲解好氧池</strong></p>',
-      ].join('');
+      intro.innerHTML = '<p>选择设备，或者直接问我：</p><p><strong>定位 SC-201 · 找二线的二沉池 · 查看全厂</strong></p>';
       this.scroller.append(intro);
     }
     this.scrollToEnd();
   }
 
+  renderCandidates(rows: readonly EquipmentSummary[], choose: (id: string) => void): void {
+    this.scroller.querySelector('.equipment-options')?.remove();
+    if (!rows.length) return;
+    const doc = this.element.ownerDocument;
+    const list = doc.createElement('section');
+    list.className = 'equipment-options';
+    list.setAttribute('aria-label', '设备候选');
+    const groups = new Map<string, HTMLElement>();
+    for (const { tag, name, area, selectionId } of rows) {
+      const label = area === 'Train1' ? '一线' : area === 'Train2' ? '二线' : area || '厂区';
+      let group = groups.get(label);
+      if (!group) {
+        group = doc.createElement('div');
+        const heading = doc.createElement('strong');
+        heading.textContent = label;
+        group.append(heading);
+        list.append(group);
+        groups.set(label, group);
+      }
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.dataset.role = 'equipment-option';
+      button.textContent = [tag, name].filter(Boolean).join(' · ');
+      button.addEventListener('click', () => choose(selectionId));
+      group.append(button);
+    }
+    this.scroller.append(list);
+    this.scrollToEnd();
+  }
+
   setBusy(busy: boolean): void {
-    this.submit.disabled = busy;
-    this.input.disabled = busy;
+    this.submit.disabled = busy || !this.listener;
+    this.submit.hidden = busy;
+    this.stop.hidden = !busy;
     this.stateLabel.textContent = busy ? '思考中' : '就绪';
     this.stateLabel.dataset.active = String(busy);
   }
@@ -202,7 +221,16 @@ export class ChatPanel {
       this.element.querySelector('[data-role="conversation-scroll"]')!
         .append(error);
     }
+    error.setAttribute('role', 'alert');
     error.textContent = message;
+    if (this.listener && this.latestPrompt) {
+      const retry = this.element.ownerDocument.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '重试';
+      retry.addEventListener('click', () => this.listener?.(this.latestPrompt));
+      error.append(retry);
+    }
+    this.scrollToEnd();
   }
 
   private renderItem(item: ThreadItem): HTMLElement {
@@ -221,11 +249,11 @@ export class ChatPanel {
     const element = this.element.ownerDocument.createElement('article');
     element.className = 'tool-status';
     const label = item.name.replaceAll('_', ' ');
-    element.textContent = item.parseError
-      ? `${label} 参数无效：${item.parseError}`
-      : item.status === 'result'
-        ? `${label} 已完成`
-        : `${label} 执行中`;
+    const result = item.result as SceneCommandResult | undefined;
+    if (item.parseError) element.textContent = item.parseError;
+    else if (item.status === 'cancelled') element.textContent = '操作已停止';
+    else if (item.status === 'result') element.textContent = result?.message ?? `${label} 已完成`;
+    else element.textContent = item.name === 'focus_equipment' ? '正在定位…' : `${label} 执行中`;
     return element;
   }
 

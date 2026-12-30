@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = resolve(new URL('..', import.meta.url).pathname);
+const root = fileURLToPath(new URL('..', import.meta.url));
 const filters = process.argv.slice(2).map((value) => resolve(value));
 const files = [];
 
@@ -17,7 +18,7 @@ async function collect(directory) {
       && (
         filters.length === 0
         || filters.some((filter) => (
-          path === filter || path.startsWith(`${filter}/`)
+          path === filter || path.startsWith(`${filter}${sep}`)
         ))
       )
     ) {

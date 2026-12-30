@@ -77,3 +77,41 @@ test('focuses and clears a known device', async () => {
   expect(scene.selection).toEqual([]);
   expect(scene.view).toBe('overview');
 });
+
+test('rejects partially valid and cancelled focus without committing a selection', async () => {
+  const scene = new FakeScene();
+  const executor = new SceneCommandExecutor(scene);
+  const id = scene.records()[0].selectionId;
+  expect((await executor.execute({ type: 'focus', selectionIds: [id, 'missing'] })).ok).toBe(false);
+  expect(scene.selection).toEqual([]);
+  const abort = new AbortController();
+  scene.focus = async () => { abort.abort(); };
+  const result = await executor.execute({ type: 'focus', selectionIds: [id] }, abort.signal);
+  expect(result.ok).toBe(false);
+  expect(scene.selection).toEqual([]);
+});
+
+test('tour previews before camera movement and only confirms on arrival', async () => {
+  for (const cancel of [true, false]) {
+    const events: string[] = [];
+    const scene = Object.assign(new FakeScene(), {
+      previewSelection(ids: readonly string[]) {
+        events.push('preview ' + ids[0]);
+        return () => events.push('release');
+      },
+    });
+    const abort = new AbortController();
+    scene.focus = async () => {
+      events.push('move');
+      expect(scene.selection).toEqual([]);
+      if (cancel) abort.abort();
+    };
+    const id = scene.records()[0].selectionId;
+    const result = await new SceneCommandExecutor(scene).execute({
+      type: 'focus', selectionIds: [id],
+    }, abort.signal, 'tour');
+    expect(events).toEqual(['preview ' + id, 'move', 'release']);
+    expect(result.ok).toBe(!cancel);
+    expect(scene.selection).toEqual(cancel ? [] : [id]);
+  }
+});

@@ -39,10 +39,6 @@ export async function* emitAgentPlan(options: {
   const id = (prefix: string): string => (
     `${prefix}_${runId}_${(ordinal++).toString(36)}`
   );
-  const pause = async (): Promise<void> => {
-    if (delayMs <= 0) return;
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-  };
   const ensureActive = (): void => {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   };
@@ -55,6 +51,16 @@ export async function* emitAgentPlan(options: {
 
   for (const beat of plan) {
     ensureActive();
+    // A late frame can consume several chunk intervals. Reset the clock
+    // at each stop so catching up never shortens the next tour hold.
+    let nextAt = performance.now();
+    const pause = async (): Promise<void> => {
+      if (delayMs <= 0) return;
+      nextAt += delayMs;
+      const remaining = Math.ceil(nextAt - performance.now());
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+    };
+
     const messageId = id('message');
     yield {
       type: EventType.TEXT_MESSAGE_START,

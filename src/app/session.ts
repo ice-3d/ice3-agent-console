@@ -1,3 +1,5 @@
+import { resolveNavigation } from '../../shared/equipment-query.js';
+import { matchScenario } from '../../shared/scenarios.js';
 import type { CameraView, EquipmentSummary, SceneCommand } from '../../shared/scene.js';
 import type { Effect, ThreadState } from '../protocol/reducer.js';
 import { initialState, reduceThread } from '../protocol/reducer.js';
@@ -6,10 +8,10 @@ import type {
   RunRequest,
   RunTransport,
 } from '../protocol/run-input.js';
-import type { SceneController } from '../scene/types.js';
+import type { EquipmentRecord, SceneController } from '../scene/types.js';
 
 export interface SessionView {
-  appendUserMessage(text: string, id?: string): void;
+  renderCandidates?(rows: readonly EquipmentSummary[], choose: (id: string) => void): void;
   render(state: ThreadState): void;
   renderEquipment(equipment: EquipmentSummary | null): void;
   setBusy(busy: boolean): void;
@@ -19,7 +21,9 @@ export interface SessionView {
 export interface AgentConsoleSession {
   readonly state: ThreadState;
   start(): void;
-  send(text: string): Promise<void>;
+  send(text: string, scenarioId?: string): Promise<void>;
+  stop(): void;
+  cancelAutoplay(): void;
   notifyUserSceneIntent(): void;
   setSelectedEquipment(id: string | null): void;
   dispose(): void;
@@ -30,6 +34,7 @@ interface SessionOptions {
   readonly scene: SceneController;
   readonly view: SessionView;
   readonly threadId: string;
+  readonly timeoutMs?: number;
   readonly autoplay?: {
     readonly enabled: boolean;
     readonly delayMs: number;
@@ -99,14 +104,14 @@ export function createSession(options: SessionOptions): AgentConsoleSession {
     autoplay,
   } = options;
   let state = initialState(threadId);
-  let runId: string | null = null;
-  let abort: AbortController | null = null;
+  let active: AbortController | null = null;
   let autoplayTimer: ReturnType<typeof setTimeout> | null = null;
   let autoplayBaseState: ThreadState | null = null;
-  let activeAutoplayRun: string | null = null;
-  let selectedEquipment: string | null = null;
+  const initialSelection = scene.snapshot().selectedIds;
+  let selectedEquipment = initialSelection.length === 1 ? initialSelection[0] : null;
   let disposed = false;
   let sequence = 0;
+  let candidates: readonly EquipmentSummary[] = [];
 
   const publish = (next: ThreadState): void => {
     state = next;
@@ -122,10 +127,7 @@ export function createSession(options: SessionOptions): AgentConsoleSession {
       autoplayTimer = null;
     }
   };
-  const equipmentSummary = (id: string | null): EquipmentSummary | null => {
-    if (!id) return null;
-    const record = scene.records().find((item) => item.selectionId === id);
-    if (!record) return null;
+  const describe = (record: EquipmentRecord): EquipmentSummary => {
     const metadata = record.metadata ?? {};
     return {
       selectionId: record.selectionId,
@@ -137,77 +139,103 @@ export function createSession(options: SessionOptions): AgentConsoleSession {
         ? metadata.processStage
         : undefined,
       area: typeof metadata.area === 'string' ? metadata.area : undefined,
-      connectionCount: Array.isArray(metadata.connections)
-        ? metadata.connections.length
-        : 0,
     };
   };
+  const equipmentSummary = (id: string | null): EquipmentSummary | null => {
+    if (!id) return null;
+    const record = scene.records().find(item => item.selectionId === id);
+    if (!record) return null;
+    const connections = record.metadata?.connections;
+    return {
+      ...describe(record),
+      connectionCount: Array.isArray(connections) ? connections.length : 0,
+    };
+  };
+  const clearCandidates = (): void => {
+    if (!candidates.length) return;
+    candidates = [];
+    view.renderCandidates?.([], () => {});
+  };
   const setSelectedEquipment = (id: string | null): void => {
-    selectedEquipment = id;
-    view.renderEquipment(equipmentSummary(id));
+    clearCandidates();
+    const equipment = equipmentSummary(id);
+    selectedEquipment = equipment?.selectionId ?? null;
+    view.renderEquipment(equipment);
   };
 
-  async function processEffect(effect: Effect): Promise<void> {
-    if (effect.type !== 'execute-tool') return;
+  const showCandidates = (ids: readonly string[]): void => {
+    const rows = ids.map(equipmentSummary).filter((row): row is EquipmentSummary => !!row);
+    candidates = rows;
+    view.renderCandidates?.(rows, id => {
+      if (rows !== candidates || active || disposed) return;
+      const row = rows.find(item => item.selectionId === id);
+      if (!row?.tag || equipmentSummary(id)?.tag !== row.tag) return;
+      void send(`定位 ${row.tag}`);
+    });
+  };
+
+  async function processEffect(effect: Effect, signal: AbortSignal, tour: boolean): Promise<void> {
+    if (effect.type !== 'execute-tool' || signal.aborted) return;
     const command = commandForTool(effect.name, effect.args);
-    if (!command) {
-      local({
-        type: '@local/tool-result',
-        toolCallId: effect.toolCallId,
-        error: `不支持的场景参数：${effect.name}`,
-        result: { ok: false },
-      });
-      return;
-    }
-    const result = await scene.execute(command);
+    if (!command) throw new Error(`不支持的场景参数：${effect.name}`);
+    const result = await scene.execute(command, signal, tour ? 'tour' : 'direct');
+    if (signal.aborted) return;
     local({
       type: '@local/tool-result',
       toolCallId: effect.toolCallId,
       result,
       ...(result.ok ? {} : { error: result.message }),
     });
-    if (command.type === 'clear') {
+    if (!result.ok) throw new Error(result.message);
+    if (command.type === 'find') {
+      showCandidates(result.selectionIds);
+    } else if (command.type === 'clear') {
       setSelectedEquipment(null);
-    } else if (result.selectionIds[0]) {
-      setSelectedEquipment(result.selectionIds[0]);
+    } else if (command.type === 'focus' || command.type === 'select') {
+      setSelectedEquipment(result.selectionIds.length === 1 ? result.selectionIds[0] : null);
     }
   }
 
-  const run = async (
-    text: string,
-    options: { readonly autoplay: boolean },
-  ): Promise<void> => {
-    const trimmed = text.trim();
-    if (!trimmed || disposed) return;
-    abort?.abort();
-    abort = new AbortController();
-    const currentRun = `run-${++sequence}`;
-    runId = currentRun;
-    const userId = `user-${currentRun}`;
-    if (options.autoplay) activeAutoplayRun = currentRun;
-    if (!options.autoplay) view.appendUserMessage(trimmed, userId);
-    local({ type: '@local/user-message', id: userId, text: trimmed });
-    view.setBusy(true);
+  // Transport completion and the last camera movement have independent lifetimes.
+  const finish = (owner: AbortController, error?: string): void => {
+    if (active !== owner) return;
+    active = null;
+    owner.abort();
+    if (disposed) return;
+    if (error) clearCandidates();
+    local({ type: '@local/settled', error });
+    view.setBusy(false);
+  };
+
+  const stop = (): void => {
+    stopAutoplay();
+    if (active) finish(active);
+    if (autoplayBaseState) {
+      publish(autoplayBaseState);
+      autoplayBaseState = null;
+    }
+  };
+
+  const buildRequest = (
+    currentRun: string,
+    catalog: readonly EquipmentSummary[],
+    opening: boolean,
+    scenarioId?: string,
+  ): RunRequest => {
     const snapshot = scene.snapshot();
     const messages: RunMessage[] = state.items.flatMap((item) => (
       item.kind === 'text'
         ? [{ id: item.id, role: item.role, content: item.text }]
         : []
     ));
-    const selected = selectedEquipment ?? snapshot.selectedIds[0];
-    const catalog = scene.records().map((record) => ({
-      selectionId: record.selectionId,
-      name: record.name,
-      tag: record.metadata?.equipmentTag,
-      stage: record.metadata?.processStage,
-      area: record.metadata?.area,
-    }));
-    const request: RunRequest = {
+    const selected = selectedEquipment;
+    return {
       threadId,
       runId: currentRun,
       messages,
       context: [
-        ...(options.autoplay
+        ...(scenarioId ? [{ description: 'scenario id', value: scenarioId }] : []),
+        ...(opening
           ? [{ description: 'presentation mode', value: 'guided-tour' }]
           : []),
         ...(selected
@@ -224,87 +252,90 @@ export function createSession(options: SessionOptions): AgentConsoleSession {
       ],
       state: { scene: snapshot },
     };
-    const pending: Promise<void>[] = [];
+  };
+
+  const run = async (text: string, opening: boolean, scenarioId?: string): Promise<void> => {
+    const trimmed = text.trim();
+    if (!trimmed || disposed) return;
+    stop();
+    clearCandidates();
+    if (opening) autoplayBaseState = state;
+    const owner = new AbortController();
+    const { signal } = owner;
+    active = owner;
+    const currentRun = `run-${++sequence}`;
+    const userId = `user-${currentRun}`;
+    local({ type: '@local/user-message', id: userId, text: trimmed, runId: currentRun });
+    view.setBusy(true);
+
+    let queue = Promise.resolve();
+    let finished = false;
+    const fail = (error: unknown): void => {
+      finish(owner, error instanceof Error ? error.message : String(error));
+    };
+    const timeout = setTimeout(() => fail('操作超时，请重试。'), options.timeoutMs ?? 60_000);
+    const stopped = new Promise<void>(resolve => {
+      signal.addEventListener('abort', () => {
+        clearTimeout(timeout);
+        resolve();
+      }, { once: true });
+    });
     try {
-      await transport(request, {
-        onEvent: (event) => {
-          if (disposed || runId !== currentRun) return;
-          const reduction = reduceThread(
-            state,
-            event as { type: string } & Record<string, any>,
-          );
+      const catalog = scene.records().map(describe);
+      const request = buildRequest(currentRun, catalog, opening, scenarioId);
+      const scenario = matchScenario(trimmed);
+      // A unique equipment name can include a tour keyword (e.g. 鼓风机 1).
+      const tour = opening || !!scenarioId || (!!scenario && (
+        scenario.prompt === trimmed || resolveNavigation(trimmed, catalog)?.kind !== 'focus'
+      ));
+      const stream = transport(request, {
+        onEvent(event) {
+          if (signal.aborted || finished) return;
+          const action = event as { type: string } & Record<string, any>;
+          if (action.type === 'RUN_FINISHED') finished = true;
+          const reduction = reduceThread(state, action);
           publish(reduction.state);
+          if (state.status === 'error') {
+            fail(state.error);
+            return;
+          }
           for (const effect of reduction.effects) {
-            pending.push(processEffect(effect));
+            queue = queue.then(() => processEffect(effect, signal, tour)).catch(fail);
           }
         },
-        onError: (error) => {
-          if (runId !== currentRun) return;
-          local({ type: '@local/error', message: error.message });
-        },
-        onDone: () => {
-          if (runId !== currentRun) return;
-          runId = null;
-        },
-      }, abort.signal);
-      await Promise.all(pending);
+        onError: fail,
+      }, signal);
+      await Promise.race([stream, stopped]);
+      if (signal.aborted) return;
+      if (!finished) throw new Error('会话意外中断，请重试。');
+      await Promise.race([queue, stopped]);
+      finish(owner);
     } catch (error) {
-      if (!abort.signal.aborted && runId === currentRun) {
-        local({
-          type: '@local/error',
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    } finally {
-      if (runId === currentRun) {
-        runId = null;
-        view.setBusy(false);
-      }
-      if (activeAutoplayRun === currentRun) activeAutoplayRun = null;
+      fail(error);
     }
   };
 
-  const cancelAutoplayConversation = (): void => {
-    stopAutoplay();
-    if (!autoplayBaseState) return;
-    const base = autoplayBaseState;
-    autoplayBaseState = null;
-    if (activeAutoplayRun && activeAutoplayRun === runId) {
-      runId = null;
-      activeAutoplayRun = null;
-      abort?.abort();
-      view.setBusy(false);
-    }
-    publish(base);
-  };
-
-  const send = async (text: string): Promise<void> => {
-    cancelAutoplayConversation();
-    await run(text, { autoplay: false });
-  };
-
+  const send = (text: string, scenarioId?: string) => run(text, false, scenarioId);
   return {
-    get state() {
-      return state;
-    },
+    get state() { return state; },
     start() {
-      if (!autoplay?.enabled) return;
-      autoplayBaseState = state;
+      if (!autoplay?.enabled || disposed || sequence || autoplayTimer) return;
       autoplayTimer = setTimeout(() => {
         autoplayTimer = null;
-        void run('带我看一下整个污水处理厂', { autoplay: true });
+        void run('带我看一下整个污水处理厂', true);
       }, autoplay.delayMs);
     },
     send,
-    notifyUserSceneIntent() {
-      cancelAutoplayConversation();
+    stop,
+    cancelAutoplay() {
+      if (autoplayTimer || autoplayBaseState) stop();
     },
+    notifyUserSceneIntent: stop,
     setSelectedEquipment,
     dispose() {
       disposed = true;
       stopAutoplay();
-      activeAutoplayRun = null;
-      abort?.abort();
+      if (active) finish(active);
     },
   };
 }
